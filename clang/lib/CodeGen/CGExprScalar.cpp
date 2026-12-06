@@ -2850,6 +2850,47 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
     return CGF.CGM.getCXXABI().EmitNullMemberPointer(MPT);
   }
 
+  case CK_BoundMemberFunctionToFunctionPointer: {
+    // Find the function that `(obj->*pmf)(...)` would call.
+    // If `pmf` is virtual, load it from obj vtable and return its
+    // address.
+    auto *BO = cast<BinaryOperator>(E->IgnoreParens());
+    const auto *MPT = BO->getRHS()->getType()->castAs<MemberPointerType>();
+    Address This = BO->getOpcode() == BO_PtrMemI
+                       ? CGF.EmitPointerWithAlignment(BO->getLHS())
+                       : CGF.EmitLValue(BO->getLHS()).getAddress();
+    llvm::Value *MemFnPtr = CGF.EmitScalarExpr(BO->getRHS());
+    llvm::Value *ThisPtrForCall = nullptr;
+    llvm::Value *Fn = CGF.CGM.getCXXABI()
+                          .EmitLoadOfMemberFunctionPointer(
+                              CGF, BO, This, ThisPtrForCall, MemFnPtr, MPT)
+                          .getFunctionPointer();
+    // A call through `pmf` adds an offset to `obj` to make `this` point to
+    // the method's class within the object.
+    // A function pointer cannot carry that offset, so it is dropped here:
+    // calling the result with `obj` as `this` is only correct if the offset
+    // is 0. This means that we only support classes where the offset is
+    // always 0, e.g. single inheritance from a base with virtual methods.
+    // A constant offset is checked now, any other traps at run time.
+    if (auto *Adjusted = dyn_cast<llvm::GetElementPtrInst>(ThisPtrForCall);
+        Adjusted && Adjusted->hasAllConstantIndices()) {
+      if (!Adjusted->hasAllZeroIndices())
+        CGF.CGM.Error(E->getExprLoc(),
+                      "only a member function with a zero 'this' offset can "
+                      "be cast to a function pointer");
+      return Fn;
+    }
+    llvm::BasicBlock *Trap = CGF.createBasicBlock("memptr.adjusted");
+    llvm::BasicBlock *Cont = CGF.createBasicBlock("memptr.unadjusted");
+    Builder.CreateCondBr(
+        Builder.CreateICmpEQ(ThisPtrForCall, This.emitRawPointer(CGF)), Cont,
+        Trap);
+    CGF.EmitBlock(Trap);
+    CGF.EmitTrapCall(llvm::Intrinsic::trap);
+    Builder.CreateUnreachable();
+    CGF.EmitBlock(Cont);
+    return Fn;
+  }
   case CK_ReinterpretMemberPointer:
   case CK_BaseToDerivedMemberPointer:
   case CK_DerivedToBaseMemberPointer: {
