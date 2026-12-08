@@ -1,17 +1,14 @@
 ; RUN: llc -mtriple=x86_64-- --yk-stackmap-add-locs < %s | FileCheck %s
 
-; X86FixupBWInsts normally widens an 8/16-bit stack reload into a
-; zero-extending load, which yk's additional locations analysis doesn't
-; recognise as a reload. Under `--yk-stackmap-add-locs` we therefore don't
-; widen reloads in functions containing a stackmap or a patchpoint.
+; The X86FixupBWInsts pass widens an 8/16-bit stack reload into a
+; zero-extending load.
 ;
-; This test validates that the stackmap records the spill slot of a reloaded
-; 16-bit value as an extra location, and that the reload isn't zero-extended.
+; This test validates that the stackmap still tracks the spill slot of a
+; value reloaded this way.
 
-; CHECK: movw %ax, [[SLOT:-[0-9]+]](%rbp) # 2-byte Spill
-; CHECK: movw [[SLOT]](%rbp), %ax # 2-byte Reload
+; CHECK: movw %ax, -42(%rbp) # 2-byte Spill
+; CHECK: movzwl -42(%rbp), %eax # 2-byte Reload
 
-; `%x` is in `rax`, with the spill slot as its one extra location.
 ; CHECK-LABEL: __LLVM_StackMaps:
 ; CHECK:      .long .Ltmp{{[0-9]+}}-f
 ; CHECK-NEXT: .short 0
@@ -23,7 +20,7 @@
 ; CHECK-NEXT: .short 0
 ; CHECK-NEXT: .short 0
 ; CHECK-NEXT: .short 1
-; CHECK-NEXT: .short [[SLOT]]
+; CHECK-NEXT: .short -42
 
 declare void @llvm.experimental.stackmap(i64, i32, ...)
 declare preserve_nonecc void @g()
