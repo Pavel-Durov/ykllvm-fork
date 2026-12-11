@@ -62,6 +62,8 @@
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Yk/ControlPoint.h"
+#include "llvm/YkIR/YkIRWriter.h"
 using namespace llvm;
 
 #define FIXUPBW_DESC "X86 Byte/Word Instruction Fixup"
@@ -168,6 +170,15 @@ FunctionPass *llvm::createX86FixupBWInstsLegacyPass() {
 
 bool X86FixupBWInstImpl::runOnMachineFunction(MachineFunction &MF) {
   if (!FixupBWInsts)
+    return false;
+
+  // The yk additional locations analysis only recognises plain loads as stack
+  // reloads, and this pass widens them into zero-extending loads. So we don't
+  // run it in functions that yk can trace, i.e. the unoptimised ones that
+  // contain tracing calls and that yk can deopt into.
+  Function &F = MF.getFunction();
+  if (YkStackMapAdditionalLocs &&
+      (!F.hasFnAttribute(YK_OUTLINE_FNATTR) || containsControlPoint(F)))
     return false;
 
   this->MF = &MF;
@@ -305,12 +316,6 @@ MachineInstr *X86FixupBWInstImpl::tryReplaceLoad(unsigned New32BitOpcode,
     MIB.add(MI->getOperand(i));
 
   MIB.setMemRefs(MI->memoperands());
-
-  // Rewritten zero-extended loads are marked here as `ZExtReload` so that
-  // they can be later recognised as reloads in yk additional locations analysis.
-  int FI;
-  if (YkStackMapAdditionalLocs && TII->isLoadFromStackSlotPostFE(*MI, FI))
-    MIB->setFlag(MachineInstr::ZExtReload);
 
   // If it was debug tracked, record a substitution.
   if (unsigned OldInstrNum = MI->peekDebugInstrNum()) {
