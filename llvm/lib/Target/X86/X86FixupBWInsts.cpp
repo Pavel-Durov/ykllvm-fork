@@ -62,8 +62,6 @@
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
-#include "llvm/Transforms/Yk/ControlPoint.h"
-#include "llvm/YkIR/YkIRWriter.h"
 using namespace llvm;
 
 #define FIXUPBW_DESC "X86 Byte/Word Instruction Fixup"
@@ -170,14 +168,6 @@ FunctionPass *llvm::createX86FixupBWInstsLegacyPass() {
 
 bool X86FixupBWInstImpl::runOnMachineFunction(MachineFunction &MF) {
   if (!FixupBWInsts)
-    return false;
-
-  // We skip this pass in unopt functions: it turns 8/16-bit stack reloads into
-  // zero-extending loads, which the yk additional locations analysis doesn't
-  // recognise as reloads, so the spill slot would be missing from the stackmap.
-  Function &F = MF.getFunction();
-  if (YkStackMapAdditionalLocs &&
-      (!F.hasFnAttribute(YK_OUTLINE_FNATTR) || containsControlPoint(F)))
     return false;
 
   this->MF = &MF;
@@ -315,6 +305,12 @@ MachineInstr *X86FixupBWInstImpl::tryReplaceLoad(unsigned New32BitOpcode,
     MIB.add(MI->getOperand(i));
 
   MIB.setMemRefs(MI->memoperands());
+
+  // Rewritten zero-extended loads are marked here as `ZExtReload` so that
+  // they can be later recognised as reloads in yk additional locations analysis.
+  int FI;
+  if (YkStackMapAdditionalLocs && TII->isLoadFromStackSlotPostFE(*MI, FI))
+    MIB->setFlag(MachineInstr::ZExtReload);
 
   // If it was debug tracked, record a substitution.
   if (unsigned OldInstrNum = MI->peekDebugInstrNum()) {
