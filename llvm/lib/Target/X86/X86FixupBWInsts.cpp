@@ -172,10 +172,9 @@ bool X86FixupBWInstImpl::runOnMachineFunction(MachineFunction &MF) {
   if (!FixupBWInsts)
     return false;
 
-  // The yk additional locations analysis only recognises plain loads as stack
-  // reloads, and this pass widens them into zero-extending loads. So we don't
-  // run it in functions that yk can trace, i.e. the unoptimised ones that
-  // contain tracing calls and that yk can deopt into.
+  // We skip this pass in unopt functions: it turns 8/16-bit stack reloads into
+  // zero-extending loads, which the yk additional locations analysis doesn't
+  // recognise as reloads, so the spill slot would be missing from the stackmap.
   Function &F = MF.getFunction();
   if (YkStackMapAdditionalLocs &&
       (!F.hasFnAttribute(YK_OUTLINE_FNATTR) || containsControlPoint(F)))
